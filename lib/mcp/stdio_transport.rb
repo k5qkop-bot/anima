@@ -15,15 +15,69 @@ module Mcp
   # crashes, the next request automatically respawns it. Thread-safe
   # via a mutex around the entire request/response cycle.
   #
+  # Instances are **cached at the class level** keyed by
+  # +[command, args, env]+. Calling {.for} with the same parameters
+  # returns the same instance, so the underlying server process is
+  # reused across multiple {AgentRequestJob} executions within the same
+  # worker process. If the cached process has died, {#ensure_running}
+  # transparently respawns it.
+  #
   # @example
-  #   transport = Mcp::StdioTransport.new(command: "linear-toon-mcp")
+  #   transport = Mcp::StdioTransport.for(command: "linear-toon-mcp")
   #   client = MCP::Client.new(transport: transport)
-  #   client.tools  # spawns process, sends tools/list, returns tools
+  #   client.tools  # spawns process (once per worker), returns tools
   #
   # @see MCP::Client::HTTP the built-in HTTP transport this mirrors
   class StdioTransport
     # Seconds to wait for graceful SIGTERM shutdown before escalating to SIGKILL.
     GRACEFUL_SHUTDOWN_TIMEOUT = 2
+
+    # --- Class-level instance cache and at_exit tracking ---
+
+    @pool = {}
+    @pool_mutex = Mutex.new
+    @instances = []
+    @instances_mutex = Mutex.new
+
+    class << self
+      # Returns a cached transport instance for the given server config,
+      # creating one on first call. Subsequent calls with identical
+      # +command+/+args+/+env+ return the same object, keeping the MCP
+      # server process alive between job executions.
+      #
+      # @param command [String] executable to spawn (resolved via $PATH)
+      # @param args [Array<String>] command-line arguments
+      # @param env [Hash<String, String>] extra environment variables
+      # @return [StdioTransport]
+      def for(command:, args: [], env: {})
+        cache_key = [command, args, env.to_a.sort]
+        @pool_mutex.synchronize do
+          @pool[cache_key] ||= new(command: command, args: args, env: env)
+        end
+      end
+
+      # @api private — used by {#spawn_process} to track live instances
+      def register(instance)
+        @instances_mutex.synchronize { @instances |= [instance] }
+      end
+
+      # @api private — used by {#shutdown} to remove a stopped instance
+      def unregister(instance)
+        @instances_mutex.synchronize { @instances.delete(instance) }
+        @pool_mutex.synchronize { @pool.reject! { |_, v| v.equal?(instance) } }
+      end
+
+      # Shuts down all tracked instances. Called automatically via +at_exit+.
+      def cleanup_all
+        @instances_mutex.synchronize do
+          @instances.each { |instance| instance.send(:stop_process) }
+          @instances.clear
+        end
+        @pool_mutex.synchronize { @pool.clear }
+      end
+    end
+
+    at_exit { Mcp::StdioTransport.cleanup_all }
 
     # @param command [String] executable to spawn (resolved via $PATH)
     # @param args [Array<String>] command-line arguments for the server process
@@ -40,8 +94,7 @@ module Mcp
     end
 
     # Sends a JSON-RPC request and returns the parsed response.
-    # Spawns the server process on first call. If the process died
-    # since the last call, respawns automatically.
+    # Spawns the server process on first call (or respawns if dead).
     #
     # @param request [Hash] complete JSON-RPC request object with
     #   +:jsonrpc+, +:id+, +:method+, and optional +:params+ keys
@@ -55,38 +108,13 @@ module Mcp
     end
 
     # Terminates the server process and releases resources.
+    # Also removes this instance from the class-level cache so a fresh
+    # one will be created on the next {.for} call.
     # Safe to call multiple times — subsequent calls are no-ops.
     def shutdown
       @mutex.synchronize { stop_process }
       self.class.unregister(self)
     end
-
-    # --- Class-level instance tracking for at_exit cleanup ---
-
-    @instances = []
-    @instances_mutex = Mutex.new
-
-    class << self
-      # @api private
-      def register(instance)
-        @instances_mutex.synchronize { @instances << instance }
-      end
-
-      # @api private
-      def unregister(instance)
-        @instances_mutex.synchronize { @instances.delete(instance) }
-      end
-
-      # Shuts down all tracked instances. Called automatically via +at_exit+.
-      def cleanup_all
-        @instances_mutex.synchronize do
-          @instances.each { |instance| instance.send(:stop_process) }
-          @instances.clear
-        end
-      end
-    end
-
-    at_exit { Mcp::StdioTransport.cleanup_all }
 
     private
 

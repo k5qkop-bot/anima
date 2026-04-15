@@ -79,7 +79,11 @@ module Mcp
     # @param server [Hash] server config with +:command+, +:args+, +:env+
     # @return [MCP::Client]
     def build_stdio_client(server)
-      transport = StdioTransport.new(command: server[:command], args: server[:args], env: server[:env])
+      # Use the class-level cache so a single MCP server process is shared
+      # across all AgentRequestJob executions within the same worker process.
+      # If the process has died, StdioTransport#ensure_running respawns it
+      # transparently on the next request.
+      transport = StdioTransport.for(command: server[:command], args: server[:args], env: server[:env])
       MCP::Client.new(transport: transport)
     end
   end

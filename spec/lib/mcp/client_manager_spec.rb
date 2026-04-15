@@ -93,7 +93,7 @@ RSpec.describe Mcp::ClientManager do
         allow(config).to receive(:stdio_servers).and_return([
           {name: "linear_toon", command: "linear-toon-mcp", args: [], env: {}}
         ])
-        allow(Mcp::StdioTransport).to receive(:new).and_return(transport)
+        allow(Mcp::StdioTransport).to receive(:for).and_return(transport)
         allow(MCP::Client).to receive(:new).and_return(mcp_client)
       end
 
@@ -106,7 +106,7 @@ RSpec.describe Mcp::ClientManager do
       it "creates stdio transport with command, args, and env" do
         manager.register_tools(registry)
 
-        expect(Mcp::StdioTransport).to have_received(:new).with(
+        expect(Mcp::StdioTransport).to have_received(:for).with(
           command: "linear-toon-mcp",
           args: [],
           env: {}
@@ -141,7 +141,7 @@ RSpec.describe Mcp::ClientManager do
         ])
         allow(MCP::Client::HTTP).to receive(:new)
           .and_return(instance_double(MCP::Client::HTTP))
-        allow(Mcp::StdioTransport).to receive(:new)
+        allow(Mcp::StdioTransport).to receive(:for)
           .and_return(instance_double(Mcp::StdioTransport))
         allow(MCP::Client).to receive(:new).and_return(http_client, stdio_client)
       end
@@ -223,7 +223,7 @@ RSpec.describe Mcp::ClientManager do
         ])
 
         broken_transport = Mcp::StdioTransport.new(command: "nonexistent", args: [], env: {})
-        allow(Mcp::StdioTransport).to receive(:new)
+        allow(Mcp::StdioTransport).to receive(:for)
           .and_return(broken_transport, instance_double(Mcp::StdioTransport))
 
         broken_client = MCP::Client.new(transport: broken_transport)
