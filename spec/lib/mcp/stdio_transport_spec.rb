@@ -264,4 +264,49 @@ RSpec.describe Mcp::StdioTransport do
       expect(t2.send(:alive?)).to be false
     end
   end
+
+  describe ".for" do
+    after { described_class.cleanup_all }
+
+    it "returns the same instance for identical command/args/env" do
+      t1 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+      t2 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+
+      expect(t1).to be(t2)
+    end
+
+    it "returns different instances for different commands" do
+      t1 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+      t2 = described_class.for(command: "ruby", args: notification_server_script, env: {})
+
+      expect(t1).not_to be(t2)
+    end
+
+    it "returns different instances for different env vars" do
+      t1 = described_class.for(command: "ruby", args: echo_server_script, env: {"FOO" => "1"})
+      t2 = described_class.for(command: "ruby", args: echo_server_script, env: {"FOO" => "2"})
+
+      expect(t1).not_to be(t2)
+    end
+
+    it "spawns only one process across multiple callers with the same config" do
+      allow(Open3).to receive(:popen2).and_call_original
+
+      t1 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+      t2 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+
+      t1.send_request(request: json_rpc_request)
+      t2.send_request(request: json_rpc_request)
+
+      expect(Open3).to have_received(:popen2).once
+    end
+
+    it "evicts the cached instance after shutdown so a fresh one is created" do
+      t1 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+      t1.shutdown
+
+      t2 = described_class.for(command: "ruby", args: echo_server_script, env: {})
+      expect(t2).not_to be(t1)
+    end
+  end
 end
