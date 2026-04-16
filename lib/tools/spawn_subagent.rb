@@ -37,6 +37,11 @@ module Tools
             description: "Tool names to grant the sub-agent. " \
               "Omit for all standard tools. Empty array for pure reasoning. " \
               "Valid tools: #{AgentLoop::STANDARD_TOOLS_BY_NAME.keys.join(", ")}"
+          },
+          token_budget: {
+            type: "integer",
+            description: "Maximum output tokens this sub-agent can produce. " \
+              "Controls depth of work — lower values force conciseness. Default: 5000."
           }
         },
         required: %w[task]
@@ -55,7 +60,7 @@ module Tools
     # as a pinned user message, and queues background processing.
     # Returns immediately after Melete completes (blocking for ~200ms).
     #
-    # @param input [Hash<String, Object>] with "task" and optional "tools"
+    # @param input [Hash<String, Object>] with "task", optional "tools", and optional "token_budget"
     # @return [String] confirmation with child session ID and @nickname
     # @return [Hash{Symbol => String}] with :error key on validation failure
     def execute(input)
@@ -68,7 +73,9 @@ module Tools
       error = validate_tools(tools)
       return error if error
 
-      child = spawn_child(task, tools)
+      budget = input["token_budget"]&.to_i || 5000
+
+      child = spawn_child(task, tools, budget)
       nickname = child.name
       "Sub-agent #{nickname} spawned (session #{child.id}). " \
         "Its messages will appear in your conversation. " \
@@ -77,12 +84,13 @@ module Tools
 
     private
 
-    def spawn_child(task, granted_tools)
+    def spawn_child(task, granted_tools, token_budget)
       child = Session.create!(
         parent_session_id: @session.id,
         prompt: GENERIC_PROMPT,
         granted_tools: granted_tools,
-        initial_cwd: @shell_session.pwd
+        initial_cwd: @shell_session.pwd,
+        token_budget: token_budget
       )
       create_goal_with_pinned_task(child, task)
       assign_nickname_via_melete(child)

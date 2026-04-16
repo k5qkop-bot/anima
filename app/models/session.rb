@@ -99,6 +99,34 @@ class Session < ApplicationRecord
     sub_agent? ? Anima::Settings.subagent_token_budget : Anima::Settings.token_budget
   end
 
+  # Cumulative output tokens produced by the LLM in this session,
+  # summed from persisted agent_message records. Used to track progress
+  # against {#token_budget}.
+  #
+  # @return [Integer] total output tokens across all agent messages
+  def output_tokens_used
+    messages.where(message_type: "agent_message")
+      .sum { |m| m.api_metrics&.dig("usage", "output_tokens").to_i }
+  end
+
+  # Remaining output token allowance for this session.
+  # Returns +nil+ when no budget is set (unlimited).
+  #
+  # @return [Integer, nil] tokens remaining, clamped to zero; or nil if unlimited
+  def token_budget_remaining
+    return nil unless token_budget
+    [token_budget - output_tokens_used, 0].max
+  end
+
+  # Budget utilization as a fraction between 0.0 and 1.0.
+  # Returns +nil+ when no budget is set.
+  #
+  # @return [Float, nil] fraction of budget consumed; or nil if unlimited
+  def token_budget_utilization
+    return nil unless token_budget
+    output_tokens_used.to_f / token_budget
+  end
+
   # Returns the messages currently visible in the LLM context window as a
   # composable AR relation. Selects own messages above the Mneme boundary
   # whose cumulative token count (walked newest-first) fits within the

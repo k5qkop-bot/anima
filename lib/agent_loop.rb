@@ -90,7 +90,8 @@ class AgentLoop
 
     result = @client.chat_with_tools(
       messages, registry: @registry, session_id: @session.id,
-      first_response: first_resp, between_rounds: between_rounds, **options
+      first_response: first_resp, between_rounds: between_rounds,
+      token_budget: @session.token_budget, **options
     )
     return unless result
 

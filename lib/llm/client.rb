@@ -54,13 +54,20 @@ module LLM
     #   +Array<String>+ of message contents to inject (e.g. promoted
     #   pending messages). Injected as +text+ blocks alongside
     #   +tool_result+ blocks so the LLM sees them in the next round.
+    # @param token_budget [Integer, nil] maximum cumulative output tokens for this
+    #   agent run. +nil+ means unlimited. At 60% a conciseness hint is appended
+    #   to the system prompt; at 85% tools are stripped and a wrap-up warning is
+    #   injected; at 95% the loop hard-stops immediately.
     # @param options [Hash] additional API parameters (e.g. +system:+)
     # @return [Hash, nil] +:text+ (String) and +:api_metrics+ (Hash), or nil when interrupted
     # @raise [Providers::Anthropic::Error] on API errors
-    def chat_with_tools(messages, registry:, session_id:, first_response: nil, between_rounds: nil, **options)
+    def chat_with_tools(messages, registry:, session_id:, first_response: nil, between_rounds: nil, token_budget: nil, **options)
       messages = messages.dup
       rounds = 0
       last_api_metrics = nil
+      token_budget_used = 0
+      current_tools = registry.schemas
+      base_system = options[:system].to_s
 
       loop do
         rounds += 1
@@ -68,6 +75,11 @@ module LLM
         if rounds > max_rounds
           return {text: "[Tool loop exceeded #{max_rounds} rounds — halting]", api_metrics: last_api_metrics}
         end
+
+        # Append budget hint to system prompt when approaching limits.
+        # Built from prior-round totals so the LLM sees the hint on the
+        # round *after* it first crosses each threshold.
+        round_options = build_round_options(options, base_system, token_budget, token_budget_used)
 
         response = if first_response && rounds == 1
           first_response
@@ -77,9 +89,9 @@ module LLM
             model: model,
             messages: messages,
             max_tokens: max_tokens,
-            tools: registry.schemas,
+            tools: current_tools,
             include_metrics: true,
-            **options
+            **round_options
           )
         end
 
@@ -87,6 +99,23 @@ module LLM
         last_api_metrics = response.api_metrics if response.respond_to?(:api_metrics)
 
         log(:debug, "stop_reason=#{response["stop_reason"]} content_types=#{(response["content"] || []).map { |b| b["type"] }.join(",")}")
+
+        # Budget enforcement: accumulate output tokens and enforce thresholds.
+        if token_budget
+          token_budget_used += response.api_metrics&.dig("usage", "output_tokens").to_i
+          utilization = token_budget_used.to_f / token_budget
+
+          if utilization >= 0.95
+            # Hard stop — budget is exhausted. Skip tool execution and return
+            # whatever text is available from this response.
+            log(:debug, "token_budget: hard stop #{token_budget_used}/#{token_budget} (#{(utilization * 100).round}%)")
+            return nil if handle_interrupt!(session_id)
+            return {text: extract_text(response), api_metrics: last_api_metrics}
+          elsif utilization >= 0.85
+            # Final round — strip tools so the next call forces a text response.
+            current_tools = []
+          end
+        end
 
         if response["stop_reason"] == "tool_use"
           tool_results = execute_tools(response, registry, session_id)
@@ -118,6 +147,40 @@ module LLM
     end
 
     private
+
+    # Builds the options hash for a single loop round, appending a budget
+    # hint to the system prompt when utilization crosses warning thresholds.
+    # Uses cumulative output tokens from *previous* rounds so the LLM sees
+    # the hint on the round *after* crossing each threshold.
+    #
+    # Thresholds:
+    # - ≥60%: conciseness hint ("be concise, N tokens remaining")
+    # - ≥85%: urgent wrap-up warning ("final response — stop using tools")
+    #
+    # @param options [Hash] original options passed to {#chat_with_tools}
+    # @param base_system [String] the original system prompt (never modified)
+    # @param token_budget [Integer, nil] total output token budget
+    # @param token_budget_used [Integer] cumulative output tokens so far
+    # @return [Hash] options with (possibly augmented) +:system+ key
+    def build_round_options(options, base_system, token_budget, token_budget_used)
+      return options unless token_budget && token_budget_used > 0
+
+      utilization = token_budget_used.to_f / token_budget
+      remaining = [token_budget - token_budget_used, 0].max
+
+      suffix = if utilization >= 0.85
+        "\n\n[TOKEN BUDGET: #{remaining} output tokens remaining. " \
+          "This is your final response — wrap up now and do not call any more tools.]"
+      elsif utilization >= 0.60
+        "\n\n[TOKEN BUDGET: #{remaining} output tokens remaining " \
+          "(#{(utilization * 100).round}% used). Be concise.]"
+      end
+
+      return options unless suffix
+
+      system_value = base_system.empty? ? suffix.strip : base_system + suffix
+      options.merge(system: system_value)
+    end
 
     # Invokes the between_rounds callback and returns promoted messages
     # split by injection strategy.

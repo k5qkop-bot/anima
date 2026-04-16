@@ -38,7 +38,12 @@ module Tools
         type: "object",
         properties: {
           name: name_property,
-          task: {type: "string", description: "State the goal — the specialist knows its method."}
+          task: {type: "string", description: "State the goal — the specialist knows its method."},
+          token_budget: {
+            type: "integer",
+            description: "Maximum output tokens this specialist can produce. " \
+              "Controls depth of work — lower values force conciseness. Default: 5000."
+          }
         },
         required: %w[name task]
       }
@@ -70,7 +75,7 @@ module Tools
     # persists the task as a user message, and queues background processing.
     # Returns immediately (non-blocking).
     #
-    # @param input [Hash<String, Object>] with "name" and "task"
+    # @param input [Hash<String, Object>] with "name", "task", and optional "token_budget"
     # @return [String] confirmation with child session ID
     # @return [Hash{Symbol => String}] with :error key on validation failure
     def execute(input)
@@ -83,7 +88,9 @@ module Tools
       definition = @agent_registry.get(name)
       return {error: "Unknown agent: #{name}"} unless definition
 
-      child = spawn_child(definition, task)
+      budget = input["token_budget"]&.to_i || 5000
+
+      child = spawn_child(definition, task, budget)
       nickname = child.name
       "Specialist #{nickname} spawned (session #{child.id}). " \
         "Its messages will appear in your conversation. " \
@@ -92,12 +99,13 @@ module Tools
 
     private
 
-    def spawn_child(definition, task)
+    def spawn_child(definition, task, token_budget)
       child = Session.create!(
         parent_session_id: @session.id,
         prompt: build_prompt(definition),
         granted_tools: definition.tools,
-        initial_cwd: @shell_session.pwd
+        initial_cwd: @shell_session.pwd,
+        token_budget: token_budget
       )
       create_goal_with_pinned_task(child, task)
       assign_nickname_via_melete(child)
