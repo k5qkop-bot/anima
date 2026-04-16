@@ -185,15 +185,16 @@ class SessionChannel < ApplicationCable::Channel
   end
 
   # Resolves the session to subscribe to. Uses the client-provided ID
-  # when valid, otherwise falls back to the most recent session or
-  # creates a new one.
+  # when valid, otherwise falls back to the most recent root session or
+  # creates a new one. Sub-agent sessions (those with a parent_session_id)
+  # are never auto-assigned — they must be requested by explicit session_id.
   #
   # @return [Integer] resolved session ID
   def resolve_session_id
     id = params[:session_id].to_i
     return id if id > 0
 
-    (Session.recent(1).first || Session.create!).id
+    (Session.root_sessions.recent(1).first || Session.create!).id
   end
 
   # Transmits session metadata as a session_changed signal.

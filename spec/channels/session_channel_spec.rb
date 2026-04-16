@@ -37,6 +37,26 @@ RSpec.describe SessionChannel, type: :channel do
         expect(subscription).to be_confirmed
       end
 
+      it "skips sub-agent sessions and resolves to the most recent root session" do
+        root = Session.create!(created_at: 2.minutes.ago)
+        _child = Session.create!(parent_session: root, created_at: 1.minute.ago)
+
+        subscribe(session_id: nil)
+
+        expect(subscription).to have_stream_from("session_#{root.id}")
+      end
+
+      it "creates a new root session when only sub-agent sessions exist" do
+        root = Session.create!
+        _child = Session.create!(parent_session: root)
+        Session.where.not(parent_session_id: nil) # sanity
+
+        expect { subscribe(session_id: nil) }.to change(Session, :count).by(1)
+
+        changed = transmissions.find { |t| t["action"] == "session_changed" }
+        expect(changed["parent_session_id"]).to be_nil
+      end
+
       it "transmits session_changed with the resolved session info" do
         existing = Session.create!
         existing.messages.create!(message_type: "user_message", payload: {"type" => "user_message", "content" => "hi"}, timestamp: 1)
